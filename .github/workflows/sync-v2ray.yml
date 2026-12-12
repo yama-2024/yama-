@@ -2,42 +2,36 @@ name: Sync V2Ray Configs
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
-  workflow_dispatch:
-
-permissions:
-  contents: write
+    - cron: '0 */6 * * *'   # Her 6 saatte bir
+  workflow_dispatch:         # Manuel tetikleme
 
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
+      # 1) Kendi deponuzu klonla
       - name: Checkout own repo
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.PAT_TOKEN }}
           path: target
 
-      # --- Kaynak 1: pog7x/vpn-configs deposundan 1.txt ---
-      - name: Checkout source repo (pog7x)
+      # 2) Kaynak depoyu (pog7x/vpn-configs) klonla
+      - name: Checkout source repo
         uses: actions/checkout@v4
         with:
-          repository: pog7x/vpn-configs
+          repository: pog7x/vpn-configs   # Yeni kaynak depo
+          ref: master                    # Kaynak deponun dalı
           token: ${{ secrets.PAT_TOKEN }}
           path: source
 
-      - name: Copy 1.txt from pog7x
+      # 3) 1.txt dosyasını kendi deponuza kopyala
+      - name: Copy 1.txt
         run: |
           mkdir -p target/v2ray-configs
           cp source/githubmirror/1.txt target/v2ray-configs/
 
-      # --- Kaynak 2: itsyebekhe/PSG (raw URL) ---
-      - name: Download reality_domain.b64 from itsyebekhe
-        run: |
-          curl -fsSL "https://raw.githubusercontent.com/itsyebekhe/PSG/main/subscriptions/xray/reality_domain.b64" \
-            -o target/v2ray-configs/reality_domain.b64
-
-      # --- Değişiklikleri commit et ve gönder ---
+      # 4) Değişiklikleri commit edip gönder
       - name: Commit and push
         run: |
           cd target
