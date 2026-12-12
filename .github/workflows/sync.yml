@@ -1,4 +1,0 @@
-# Hedef deponuzun adresi (sizin deposu)
-yama-2024/yama-:
-  - source: Json/           # Kaynak depodaki klasör
-    dest: v2ray-configs/    # Sizin deponuzda oluşacak klasör
