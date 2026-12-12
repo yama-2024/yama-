@@ -2,15 +2,41 @@ name: Sync V2Ray Configs
 
 on:
   schedule:
-    - cron: '0 */6 * * *'   # Her 6 saatte bir çalışır (isteğe göre değiştirin)
-  workflow_dispatch:         # Manuel tetikleme izni
+    - cron: '0 */6 * * *'   # Her 6 saatte bir
+  workflow_dispatch:         # Manuel tetikleme
 
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - name: Sync files from source repo
-        uses: BetaHuhn/repo-file-sync-action@v1
+      # 1) Kendi deponuzu klonla
+      - name: Checkout own repo
+        uses: actions/checkout@v4
         with:
-          GH_PAT: ${{ secrets.PAT_TOKEN }}
-          CONFIG_PATH: .github/sync.yml
+          token: ${{ secrets.PAT_TOKEN }}
+          path: target
+
+      # 2) Kaynak depoyu (pog7x/vpn-configs) klonla
+      - name: Checkout source repo
+        uses: actions/checkout@v4
+        with:
+          repository: pog7x/vpn-configs   # Yeni kaynak depo
+          ref: master                    # Kaynak deponun dalı
+          token: ${{ secrets.PAT_TOKEN }}
+          path: source
+
+      # 3) 1.txt dosyasını kendi deponuza kopyala
+      - name: Copy 1.txt
+        run: |
+          mkdir -p target/v2ray-configs
+          cp source/githubmirror/1.txt target/v2ray-configs/
+
+      # 4) Değişiklikleri commit edip gönder
+      - name: Commit and push
+        run: |
+          cd target
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add v2ray-configs/
+          git diff --staged --quiet || git commit -m "Sync V2Ray configs ($(date -u +'%Y-%m-%d %H:%M UTC'))"
+          git push
