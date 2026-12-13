@@ -1,8 +1,6 @@
-name: Sync V2Ray Configs
-
 on:
   schedule:
-    - cron: '0 */3 * * *'   # Her 6 saatte bir
+    - cron: '0 */6 * * *'   # Her 6 saatte bir
   workflow_dispatch:         # Manuel tetikleme
 
 jobs:
@@ -20,16 +18,18 @@ jobs:
       - name: Checkout source repo
         uses: actions/checkout@v4
         with:
-          repository: pog7x/vpn-configs   # Yeni kaynak depo
-          ref: master                    # Kaynak deponun dalı
+          repository: pog7x/vpn-configs
+          ref: master
           token: ${{ secrets.PAT_TOKEN }}
           path: source
 
-      # 3) 1.txt dosyasını kendi deponuza kopyala
-      - name: Copy 18.txt
+      # 3) Birden fazla .txt dosyasını kopyala
+      - name: Copy config files
         run: |
           mkdir -p target/v2ray-configs
+          cp source/githubmirror/1.txt  target/v2ray-configs/
           cp source/githubmirror/18.txt target/v2ray-configs/
+          cp source/githubmirror/20.txt target/v2ray-configs/
 
       # 4) Değişiklikleri commit edip gönder
       - name: Commit and push
