@@ -32,11 +32,9 @@ jobs:
           cp source/githubmirror/20.txt target/v2ray-configs/
 
       # 4) Değişiklikleri commit edip gönder
-      - name: Commit and push
+            - name: Copy config files
         run: |
-          cd target
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add v2ray-configs/
+          mkdir -p target/v2ray-configs
+          cp source/githubmirror/{1.txt,18.txt,20.txt} target/v2ray-configs/
           git diff --staged --quiet || git commit -m "Sync V2Ray configs ($(date -u +'%Y-%m-%d %H:%M UTC'))"
           git push
