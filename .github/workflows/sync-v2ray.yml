@@ -31,7 +31,7 @@ jobs:
           mkdir -p target/v2ray-configs
           : > target/v2ray-configs/all.txt
 
-          FILES="1.txt 4.txt 5.txt 6.txt 9.txt 10.txt 14.txt 15.txt 16.txt 17.txt 19.txt 20.txt"
+          FILES="1.txt 4.txt 5.txt 6.txt 9.txt 10.txt 18.txt"
 
           for f in $FILES; do
             SRC="source/githubmirror/$f"
