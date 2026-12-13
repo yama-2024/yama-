@@ -2,7 +2,7 @@ name: Sync V2Ray Configs
 
 on:
   schedule:
-    - cron: '0 */6 * * *'   # Her 6 saatte bir
+    - cron: '0 */3 * * *'   # Her 6 saatte bir
   workflow_dispatch:         # Manuel tetikleme
 
 jobs:
