@@ -1,20 +1,22 @@
+name: Build V2Ray Subscription
+
 on:
   schedule:
-    - cron: '0 */6 * * *'   # Her 6 saatte bir
-  workflow_dispatch:         # Manuel tetikleme
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
 
 jobs:
-  sync:
+  build-subscription:
     runs-on: ubuntu-latest
     steps:
-      # 1) Kendi deponuzu klonla
+      # 1. Kendi deponuzu klonlayın (çıktı dosyalarını buraya yazacağız)
       - name: Checkout own repo
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.PAT_TOKEN }}
           path: target
 
-      # 2) Kaynak depoyu (pog7x/vpn-configs) klonla
+      # 2. Kaynak depoyu klonlayın
       - name: Checkout source repo
         uses: actions/checkout@v4
         with:
@@ -23,20 +25,25 @@ jobs:
           token: ${{ secrets.PAT_TOKEN }}
           path: source
 
-      # 3) Birden fazla .txt dosyasını kopyala
-      - name: Copy config files
+      # 3. Tüm kaynak klasörlerdeki .txt dosyalarını tek bir dosyada birleştirin
+      - name: Merge all config files
         run: |
           mkdir -p target/v2ray-configs
-          cp source/githubmirror/1.txt  target/v2ray-configs/
-          cp source/githubmirror/18.txt target/v2ray-configs/
-          cp source/githubmirror/20.txt target/v2ray-configs/
+          # Aşağıdaki 'find' komutu, 'source' altındaki TÜM .txt dosyalarını bulur.
+          # Belirli klasörlerle sınırlamak isterseniz yolları değiştirebilirsiniz.
+          find source/ -type f -name '*.txt' -exec cat {} + > target/v2ray-configs/all.txt
 
-      # 4) Değişiklikleri commit edip gönder
+      # 4. Birleşik dosyayı base64 ile kodlayarak subscription dosyasını oluşturun
+      - name: Create base64 subscription
+        run: |
+          base64 -w 0 target/v2ray-configs/all.txt > target/v2ray-configs/sub.txt
+
+      # 5. Değişiklikleri commit edip gönderin
       - name: Commit and push
         run: |
           cd target
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add v2ray-configs/
-          git diff --staged --quiet || git commit -m "Sync V2Ray configs ($(date -u +'%Y-%m-%d %H:%M UTC'))"
+          git add v2ray-configs/all.txt v2ray-configs/sub.txt
+          git diff --staged --quiet || git commit -m "Update V2Ray subscription ($(date -u +'%Y-%m-%d %H:%M UTC'))"
           git push
