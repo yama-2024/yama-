@@ -9,7 +9,7 @@ jobs:
   build-subscription:
     runs-on: ubuntu-latest
     steps:
-      # 1. Kendi deponuzu klonlayın (çıktı dosyalarını buraya yazacağız)
+      # 1. Kendi deponuzu klonlayın
       - name: Checkout own repo
         uses: actions/checkout@v4
         with:
@@ -25,20 +25,34 @@ jobs:
           token: ${{ secrets.PAT_TOKEN }}
           path: source
 
-      # 3. Tüm kaynak klasörlerdeki .txt dosyalarını tek bir dosyada birleştirin
-      - name: Merge all config files
+      # 3. Sadece seçili .txt dosyalarını birleştir
+      - name: Merge selected config files
         run: |
           mkdir -p target/v2ray-configs
-          # Aşağıdaki 'find' komutu, 'source' altındaki TÜM .txt dosyalarını bulur.
-          # Belirli klasörlerle sınırlamak isterseniz yolları değiştirebilirsiniz.
-          find source/ -type f -name '*.txt' -exec cat {} + > target/v2ray-configs/all.txt
+          : > target/v2ray-configs/all.txt
 
-      # 4. Birleşik dosyayı base64 ile kodlayarak subscription dosyasını oluşturun
+          FILES="1.txt 4.txt 5.txt 6.txt 9.txt 10.txt 14.txt 15.txt 16.txt 17.txt 19.txt 20.txt"
+
+          for f in $FILES; do
+            SRC="source/githubmirror/$f"
+            if [ -f "$SRC" ]; then
+              cat "$SRC" >> target/v2ray-configs/all.txt
+              echo "" >> target/v2ray-configs/all.txt
+            else
+              echo "Uyarı: $SRC bulunamadı, atlanıyor."
+            fi
+          done
+
+          grep -v '^[[:space:]]*$' target/v2ray-configs/all.txt | sort -u \
+            > target/v2ray-configs/all_clean.txt
+          mv target/v2ray-configs/all_clean.txt target/v2ray-configs/all.txt
+
+      # 4. Base64 subscription oluştur
       - name: Create base64 subscription
         run: |
           base64 -w 0 target/v2ray-configs/all.txt > target/v2ray-configs/sub.txt
 
-      # 5. Değişiklikleri commit edip gönderin
+      # 5. Commit & push
       - name: Commit and push
         run: |
           cd target
