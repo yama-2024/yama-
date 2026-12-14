@@ -36,7 +36,6 @@ jobs:
           for f in $FILES; do
             SRC="source/githubmirror/$f"
             if [ -f "$SRC" ]; then
-              # URI şemasıyla başlayan tüm satırları al, trojan:// olanları hariç tut
               grep -E '^[a-zA-Z0-9]+://' "$SRC" \
                 | grep -Ev '^trojan(-go)?://' \
                 >> target/vmess-configs/vmess-all.txt || true
@@ -45,16 +44,15 @@ jobs:
             fi
           done
 
-          # Boş satırları temizle + tekrar eden config'leri kaldır
           sort -u target/vmess-configs/vmess-all.txt -o target/vmess-configs/vmess-all.txt
-
           echo "Toplam config sayısı: $(wc -l < target/vmess-configs/vmess-all.txt)"
 
-      # 4. IP aralığına göre filtrele (Cloudflare IP'lerini hariç tut) + ping testi
-      - name: Filter configs by IP range and ping test
+      # 4. IP aralığına göre filtrele (Cloudflare IP'lerini hariç tut)
+      - name: Filter configs by IP range
         run: |
           python3 << 'EOF'
-          import base64, json, ipaddress, subprocess, concurrent.futures
+          import base64, json, ipaddress
+          from collections import Counter
 
           # Hariç tutulacak Cloudflare IP aralıkları
           exclude_cidrs = [
@@ -83,14 +81,20 @@ jobs:
                   return False
               return True
 
+          def _split_hostport(hp):
+              if not hp:
+                  return None
+              if hp.startswith('['):  # IPv6
+                  end = hp.find(']')
+                  return hp[1:end] if end != -1 else None
+              return hp.rsplit(':', 1)[0]
+
           def extract_host(line):
-              """Her protokolden sunucu adresini (host) çıkarır."""
               scheme, _, rest = line.partition('://')
               scheme = scheme.lower()
               if not rest:
                   return None
 
-              # vmess: base64 JSON
               if scheme == 'vmess':
                   try:
                       cfg = json.loads(base64.b64decode(rest + '=' * (-len(rest) % 4)).decode('utf-8', errors='ignore'))
@@ -98,7 +102,6 @@ jobs:
                   except Exception:
                       return None
 
-              # ssr: base64 -> host:port:proto:method:obfs:base64pass/?params
               if scheme == 'ssr':
                   try:
                       decoded = base64.b64decode(rest + '=' * (-len(rest) % 4)).decode('utf-8', errors='ignore')
@@ -106,12 +109,10 @@ jobs:
                   except Exception:
                       return None
 
-              # ss: iki format var (base64 veya method:pass@host:port)
               if scheme == 'ss':
                   body = rest.split('#', 1)[0].split('?', 1)[0]
                   if '@' in body:
-                      hostport = body.rsplit('@', 1)[1]
-                      return _split_hostport(hostport)
+                      return _split_hostport(body.rsplit('@', 1)[1])
                   try:
                       decoded = base64.b64decode(body + '=' * (-len(body) % 4)).decode('utf-8', errors='ignore')
                       if '@' in decoded:
@@ -121,34 +122,11 @@ jobs:
                       return None
                   return None
 
-              # Diğer tüm protokoller (vless, hysteria, hysteria2, tuic, socks, http, wireguard...)
-              # format: scheme://[auth@]host:port?params#name
               body = rest.split('#', 1)[0].split('?', 1)[0].split('/', 1)[0]
               hostport = body.rsplit('@', 1)[1] if '@' in body else body
               return _split_hostport(hostport)
 
-          def _split_hostport(hp):
-              if not hp:
-                  return None
-              if hp.startswith('['):  # IPv6
-                  end = hp.find(']')
-                  return hp[1:end] if end != -1 else None
-              return hp.rsplit(':', 1)[0]
-
-          def ping_ok(ip):
-              """ICMP ping ile sunucunun erişilebilir olup olmadığını kontrol eder."""
-              try:
-                  res = subprocess.run(
-                      ["ping", "-c", "1", "-W", "2", ip],
-                      stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL,
-                      timeout=3
-                  )
-                  return res.returncode == 0
-              except Exception:
-                  return False
-
-          candidates = []
+          out = []
           with open('target/vmess-configs/vmess-all.txt') as f:
               for line in f:
                   line = line.strip()
@@ -156,27 +134,13 @@ jobs:
                       continue
                   host = extract_host(line)
                   if host and allowed(host):
-                      candidates.append((line, host))
+                      out.append(line)
 
-          # Ping testlerini paralel çalıştır
-          def check(item):
-              line, host = item
-              # Host alan adı olabilir; ping yine de çalışır
-              return (line, ping_ok(host))
-
-          with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
-              results = list(ex.map(check, candidates))
-
-          out = [line for line, ok in results if ok]
           with open('target/vmess-configs/vmess-filtered.txt', 'w') as f:
               f.write('\n'.join(out))
 
-          # Protokol bazlı özet
-          from collections import Counter
           counts = Counter(line.split('://', 1)[0].lower() for line in out)
-          print(f"IP filtresinden geçen: {len(candidates)}")
-          print(f"Ping başarılı (erişilebilir): {len(out)}")
-          print(f"Ping başarısız (elenen): {len(candidates) - len(out)}")
+          print(f"Filtrelenmiş config sayısı: {len(out)}")
           print("Protokol dağılımı:")
           for proto, n in counts.most_common():
               print(f"  {proto}: {n}")
