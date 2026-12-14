@@ -47,12 +47,66 @@ jobs:
 
           echo "Toplam VMess config sayısı: $(wc -l < target/vmess-configs/vmess-all.txt)"
 
-      # 4. Base64 subscription oluştur (sadece VMess)
+      # 4. IP aralığına göre filtrele (Cloudflare IP'lerini hariç tut)
+      - name: Filter VMess configs by IP range
+        run: |
+          python3 << 'EOF'
+          import base64, json, ipaddress
+
+          # Hariç tutulacak Cloudflare IP aralıkları
+          exclude_cidrs = [
+              '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22',
+              '104.16.0.0/12', '108.162.192.0/18', '131.0.72.0/22',
+              '141.101.64.0/18', '162.158.0.0/15', '172.64.0.0/13',
+              '173.245.48.0/20', '188.114.96.0/20', '190.93.240.0/20',
+              '197.234.240.0/22', '198.41.128.0/17'
+          ]
+          exclude_nets = [ipaddress.ip_network(c) for c in exclude_cidrs]
+
+          # Dahil edilecek IP aralıkları (boş bırakılırsa tüm IP'ler kabul edilir)
+          include_cidrs = [
+              # Örnek: '185.220.0.0/16', '45.33.0.0/16'
+          ]
+          include_nets = [ipaddress.ip_network(c) for c in include_cidrs] if include_cidrs else None
+
+          def allowed(ip_str):
+              try:
+                  ip = ipaddress.ip_address(ip_str)
+              except ValueError:
+                  return False
+              if any(ip in net for net in exclude_nets):
+                  return False
+              if include_nets and not any(ip in net for net in include_nets):
+                  return False
+              return True
+
+          out = []
+          with open('target/vmess-configs/vmess-all.txt') as f:
+              for line in f:
+                  line = line.strip()
+                  if not line.startswith('vmess://'):
+                      continue
+                  b64 = line[len('vmess://'):]
+                  try:
+                      cfg = json.loads(base64.b64decode(b64).decode())
+                      ip = cfg.get('add', '')
+                      if ip and allowed(ip):
+                          out.append(line)
+                  except Exception:
+                      pass
+
+          with open('target/vmess-configs/vmess-filtered.txt', 'w') as f:
+              f.write('\n'.join(out))
+
+          print(f"Filtrelenmiş VMess sayısı: {len(out)}")
+          EOF
+
+      # 5. Base64 subscription oluştur (sadece filtrelenmiş VMess)
       - name: Create base64 subscription
         run: |
-          base64 -w 0 target/vmess-configs/vmess-all.txt > target/vmess-configs/vmess-sub.txt
+          base64 -w 0 target/vmess-configs/vmess-filtered.txt > target/vmess-configs/vmess-sub.txt
 
-      # 5. Commit & push
+      # 6. Commit & push
       - name: Commit and push
         run: |
           cd target
