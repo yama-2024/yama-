@@ -25,8 +25,8 @@ jobs:
           token: ${{ secrets.PAT_TOKEN }}
           path: source
 
-      # 3. Seçili dosyalardan TÜM protokolleri çıkar (Trojan hariç)
-      - name: Extract all protocols except Trojan
+      # 3. Seçili dosyalardan TÜM protokolleri çıkar
+      - name: Extract all configs
         run: |
           mkdir -p target/all-configs
           : > target/all-configs/all.txt
@@ -36,25 +36,22 @@ jobs:
           for f in $FILES; do
             SRC="source/githubmirror/$f"
             if [ -f "$SRC" ]; then
-              grep -E '^[a-zA-Z0-9]+://' "$SRC" \
-                | grep -Ev '^trojan(-go)?://' \
-                >> target/all-configs/all.txt || true
+              grep -E '^[a-zA-Z0-9+.-]+://' "$SRC" >> target/all-configs/all.txt || true
             else
               echo "Uyarı: $SRC bulunamadı, atlanıyor."
             fi
           done
 
-          # Boş satırları temizle + tekrar eden config'leri kaldır
           sort -u target/all-configs/all.txt -o target/all-configs/all.txt
-
           echo "Toplam config sayısı: $(wc -l < target/all-configs/all.txt)"
 
-      # 4. IP aralığına göre filtrele (Cloudflare IP'lerini hariç tut)
-      - name: Filter configs by IP range
+      # 4. Protokol + VLESS + IP aralığı filtresi
+      - name: Filter configs (protocol + vless + IP)
         run: |
           python3 << 'EOF'
           import base64, json, ipaddress
           from collections import Counter
+          from urllib.parse import parse_qs
 
           # Hariç tutulacak Cloudflare IP aralıkları
           exclude_cidrs = [
@@ -67,10 +64,18 @@ jobs:
           exclude_nets = [ipaddress.ip_network(c) for c in exclude_cidrs]
 
           # Dahil edilecek IP aralıkları (boş bırakılırsa tüm IP'ler kabul edilir)
-          include_cidrs = [
-              # Örnek: '185.220.0.0/16', '45.33.0.0/16'
-          ]
+          include_cidrs = []
           include_nets = [ipaddress.ip_network(c) for c in include_cidrs] if include_cidrs else None
+
+          # Hariç tutulacak protokoller
+          excluded_schemes = {
+              'ss', 'ssr',                                   # Shadowsocks / ShadowsocksR
+              'trojan', 'trojan-go',                         # Trojan
+              'hysteria', 'hy', 'hysteria2', 'hy2',          # Hysteria
+              'socks', 'socks4', 'socks5', 'socks5h',        # SOCKS
+              'http', 'https',                               # HTTP(S)
+              'anytls',                                      # Anytls
+          }
 
           def allowed(ip_str):
               try:
@@ -96,58 +101,69 @@ jobs:
               scheme = scheme.lower()
               if not rest:
                   return None
-
-              # Base64 JSON formatındaki protokoller
-              if scheme in ('vmess',):
+              if scheme == 'vmess':
                   try:
                       cfg = json.loads(base64.b64decode(rest + '=' * (-len(rest) % 4)).decode('utf-8', errors='ignore'))
                       return cfg.get('add')
                   except Exception:
                       return None
-
-              if scheme == 'ssr':
-                  try:
-                      decoded = base64.b64decode(rest + '=' * (-len(rest) % 4)).decode('utf-8', errors='ignore')
-                      return decoded.split(':')[0]
-                  except Exception:
-                      return None
-
-              if scheme == 'ss':
-                  body = rest.split('#', 1)[0].split('?', 1)[0]
-                  if '@' in body:
-                      return _split_hostport(body.rsplit('@', 1)[1])
-                  try:
-                      decoded = base64.b64decode(body + '=' * (-len(body) % 4)).decode('utf-8', errors='ignore')
-                      if '@' in decoded:
-                          hostport = decoded.rsplit('@', 1)[1].split('/', 1)[0].split('?', 1)[0]
-                          return _split_hostport(hostport)
-                  except Exception:
-                      return None
-                  return None
-
-              # URI formatındaki diğer protokoller (vless, hysteria, hysteria2, tuic, socks, http, wireguard...)
               body = rest.split('#', 1)[0].split('?', 1)[0].split('/', 1)[0]
               hostport = body.rsplit('@', 1)[1] if '@' in body else body
               return _split_hostport(hostport)
 
+          def vless_ok(line):
+              """VLESS: sni veya type=ws veya flow=xtls-rprx-* olmalı."""
+              if '?' not in line:
+                  return False
+              q = line.split('?', 1)[1].split('#', 1)[0]
+              params = parse_qs(q)
+              has_sni = bool(params.get('sni', [''])[0].strip())
+              has_ws = params.get('type', [''])[0].lower() in ('ws', 'websocket')
+              flow = params.get('flow', [''])[0].lower()
+              has_xtls = flow.startswith('xtls-rprx')
+              return has_sni or has_ws or has_xtls
+
           out = []
+          stats = Counter()
           with open('target/all-configs/all.txt') as f:
               for line in f:
                   line = line.strip()
                   if '://' not in line:
                       continue
+                  scheme = line.split('://', 1)[0].lower()
+
+                  # 1) Protokol filtresi
+                  if scheme in excluded_schemes:
+                      stats['reddedildi:protokol'] += 1
+                      continue
+
+                  # 2) VLESS özel filtresi (sni / ws / xtls-rprx zorunlu)
+                  if scheme == 'vless' and not vless_ok(line):
+                      stats['reddedildi:vless_sni_ws_xtls_yok'] += 1
+                      continue
+
+                  # 3) IP filtresi
                   host = extract_host(line)
-                  if host and allowed(host):
-                      out.append(line)
+                  if not host:
+                      stats['reddedildi:host_parse'] += 1
+                      continue
+                  if not allowed(host):
+                      stats['reddedildi:ip_araligi'] += 1
+                      continue
+
+                  out.append(line)
 
           with open('target/all-configs/filtered.txt', 'w') as f:
               f.write('\n'.join(out))
 
           counts = Counter(line.split('://', 1)[0].lower() for line in out)
-          print(f"Filtrelenmiş config sayısı: {len(out)}")
+          print(f"Kabul edilen config sayısı: {len(out)}")
           print("Protokol dağılımı:")
           for proto, n in counts.most_common():
               print(f"  {proto}: {n}")
+          print("Red nedenleri:")
+          for reason, n in stats.most_common():
+              print(f"  {reason}: {n}")
           EOF
 
       # 5. Base64 subscription oluştur
