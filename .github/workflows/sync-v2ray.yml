@@ -45,6 +45,10 @@ jobs:
           sort -u target/all-configs/all.txt -o target/all-configs/all.txt
           echo "Toplam config sayısı: $(wc -l < target/all-configs/all.txt)"
 
+          # Kaynakta hangi protokoller var, ön dağılım
+          echo "=== Kaynak protokol dağılımı (ham) ==="
+          awk -F'://' '{print tolower($1)}' target/all-configs/all.txt | sort | uniq -c | sort -rn
+
       # 4. Protokol + VLESS + IP aralığı filtresi
       - name: Filter configs (protocol + vless + IP)
         run: |
@@ -63,19 +67,25 @@ jobs:
           ]
           exclude_nets = [ipaddress.ip_network(c) for c in exclude_cidrs]
 
-          # Dahil edilecek IP aralıkları (boş bırakılırsa tüm IP'ler kabul edilir)
           include_cidrs = []
           include_nets = [ipaddress.ip_network(c) for c in include_cidrs] if include_cidrs else None
 
-          # Hariç tutulacak protokoller
+          # Protokol tam eşleşme ile elenir
           excluded_schemes = {
-              'ss', 'ssr',                                   # Shadowsocks / ShadowsocksR
-              'trojan', 'trojan-go',                         # Trojan
-              'hysteria', 'hy', 'hysteria2', 'hy2',          # Hysteria
-              'socks', 'socks4', 'socks5', 'socks5h',        # SOCKS
-              'http', 'https',                               # HTTP(S)
-              'anytls',                                      # Anytls
+              'ss', 'ssr',
+              'trojan', 'trojan-go',
+              'hysteria', 'hy', 'hysteria2', 'hy2',
+              'socks', 'socks4', 'socks5', 'socks5h',
+              'http', 'https',
+              'anytls',
           }
+          # Prefix ile elenecek aileler (hysteria2-wechat, hy2-*, vb.)
+          excluded_prefixes = ('hysteria', 'hy2', 'anytls', 'trojan', 'socks')
+
+          def is_excluded_scheme(scheme):
+              if scheme in excluded_schemes:
+                  return True
+              return any(scheme.startswith(p) for p in excluded_prefixes)
 
           def allowed(ip_str):
               try:
@@ -91,7 +101,7 @@ jobs:
           def _split_hostport(hp):
               if not hp:
                   return None
-              if hp.startswith('['):  # IPv6
+              if hp.startswith('['):
                   end = hp.find(']')
                   return hp[1:end] if end != -1 else None
               return hp.rsplit(':', 1)[0]
@@ -112,7 +122,6 @@ jobs:
               return _split_hostport(hostport)
 
           def vless_ok(line):
-              """VLESS: sni veya type=ws veya flow=xtls-rprx-* olmalı."""
               if '?' not in line:
                   return False
               q = line.split('?', 1)[1].split('#', 1)[0]
@@ -125,6 +134,7 @@ jobs:
 
           out = []
           stats = Counter()
+          excluded_hits = Counter()
           with open('target/all-configs/all.txt') as f:
               for line in f:
                   line = line.strip()
@@ -132,17 +142,15 @@ jobs:
                       continue
                   scheme = line.split('://', 1)[0].lower()
 
-                  # 1) Protokol filtresi
-                  if scheme in excluded_schemes:
+                  if is_excluded_scheme(scheme):
                       stats['reddedildi:protokol'] += 1
+                      excluded_hits[scheme] += 1
                       continue
 
-                  # 2) VLESS özel filtresi (sni / ws / xtls-rprx zorunlu)
                   if scheme == 'vless' and not vless_ok(line):
                       stats['reddedildi:vless_sni_ws_xtls_yok'] += 1
                       continue
 
-                  # 3) IP filtresi
                   host = extract_host(line)
                   if not host:
                       stats['reddedildi:host_parse'] += 1
@@ -158,12 +166,15 @@ jobs:
 
           counts = Counter(line.split('://', 1)[0].lower() for line in out)
           print(f"Kabul edilen config sayısı: {len(out)}")
-          print("Protokol dağılımı:")
+          print("Kabul edilen protokol dağılımı:")
           for proto, n in counts.most_common():
               print(f"  {proto}: {n}")
           print("Red nedenleri:")
           for reason, n in stats.most_common():
               print(f"  {reason}: {n}")
+          print("Protokol bazlı red (ilk 15):")
+          for proto, n in excluded_hits.most_common(15):
+              print(f"  {proto}: {n}")
           EOF
 
       # 5. Base64 subscription oluştur
