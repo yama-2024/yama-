@@ -1,4 +1,4 @@
-name: Build V2Ray Subscription
+name: Build Subscription
 
 on:
   schedule:
@@ -25,39 +25,142 @@ jobs:
           token: ${{ secrets.PAT_TOKEN }}
           path: source
 
-      # 3. Sadece seçili .txt dosyalarını birleştir
-      - name: Merge selected config files
+      # 3. Seçili dosyalardan TÜM protokolleri çıkar (Trojan hariç)
+      - name: Extract all protocols except Trojan
         run: |
-          mkdir -p target/v2ray-configs
-          : > target/v2ray-configs/all.txt
+          mkdir -p target/all-configs
+          : > target/all-configs/all.txt
 
-          FILES="1.txt 4.txt 5.txt 6.txt 9.txt 10.txt 18.txt"
+          FILES="1.txt 4.txt 5.txt 6.txt 9.txt 10.txt 14.txt 15.txt 16.txt 17.txt 19.txt 20.txt"
 
           for f in $FILES; do
             SRC="source/githubmirror/$f"
             if [ -f "$SRC" ]; then
-              cat "$SRC" >> target/v2ray-configs/all.txt
-              echo "" >> target/v2ray-configs/all.txt
+              grep -E '^[a-zA-Z0-9]+://' "$SRC" \
+                | grep -Ev '^trojan(-go)?://' \
+                >> target/all-configs/all.txt || true
             else
               echo "Uyarı: $SRC bulunamadı, atlanıyor."
             fi
           done
 
-          grep -v '^[[:space:]]*$' target/v2ray-configs/all.txt | sort -u \
-            > target/v2ray-configs/all_clean.txt
-          mv target/v2ray-configs/all_clean.txt target/v2ray-configs/all.txt
+          # Boş satırları temizle + tekrar eden config'leri kaldır
+          sort -u target/all-configs/all.txt -o target/all-configs/all.txt
 
-      # 4. Base64 subscription oluştur
+          echo "Toplam config sayısı: $(wc -l < target/all-configs/all.txt)"
+
+      # 4. IP aralığına göre filtrele (Cloudflare IP'lerini hariç tut)
+      - name: Filter configs by IP range
+        run: |
+          python3 << 'EOF'
+          import base64, json, ipaddress
+          from collections import Counter
+
+          # Hariç tutulacak Cloudflare IP aralıkları
+          exclude_cidrs = [
+              '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22',
+              '104.16.0.0/12', '108.162.192.0/18', '131.0.72.0/22',
+              '141.101.64.0/18', '162.158.0.0/15', '172.64.0.0/13',
+              '173.245.48.0/20', '188.114.96.0/20', '190.93.240.0/20',
+              '197.234.240.0/22', '198.41.128.0/17'
+          ]
+          exclude_nets = [ipaddress.ip_network(c) for c in exclude_cidrs]
+
+          # Dahil edilecek IP aralıkları (boş bırakılırsa tüm IP'ler kabul edilir)
+          include_cidrs = [
+              # Örnek: '185.220.0.0/16', '45.33.0.0/16'
+          ]
+          include_nets = [ipaddress.ip_network(c) for c in include_cidrs] if include_cidrs else None
+
+          def allowed(ip_str):
+              try:
+                  ip = ipaddress.ip_address(ip_str)
+              except ValueError:
+                  return False
+              if any(ip in net for net in exclude_nets):
+                  return False
+              if include_nets and not any(ip in net for net in include_nets):
+                  return False
+              return True
+
+          def _split_hostport(hp):
+              if not hp:
+                  return None
+              if hp.startswith('['):  # IPv6
+                  end = hp.find(']')
+                  return hp[1:end] if end != -1 else None
+              return hp.rsplit(':', 1)[0]
+
+          def extract_host(line):
+              scheme, _, rest = line.partition('://')
+              scheme = scheme.lower()
+              if not rest:
+                  return None
+
+              # Base64 JSON formatındaki protokoller
+              if scheme in ('vmess',):
+                  try:
+                      cfg = json.loads(base64.b64decode(rest + '=' * (-len(rest) % 4)).decode('utf-8', errors='ignore'))
+                      return cfg.get('add')
+                  except Exception:
+                      return None
+
+              if scheme == 'ssr':
+                  try:
+                      decoded = base64.b64decode(rest + '=' * (-len(rest) % 4)).decode('utf-8', errors='ignore')
+                      return decoded.split(':')[0]
+                  except Exception:
+                      return None
+
+              if scheme == 'ss':
+                  body = rest.split('#', 1)[0].split('?', 1)[0]
+                  if '@' in body:
+                      return _split_hostport(body.rsplit('@', 1)[1])
+                  try:
+                      decoded = base64.b64decode(body + '=' * (-len(body) % 4)).decode('utf-8', errors='ignore')
+                      if '@' in decoded:
+                          hostport = decoded.rsplit('@', 1)[1].split('/', 1)[0].split('?', 1)[0]
+                          return _split_hostport(hostport)
+                  except Exception:
+                      return None
+                  return None
+
+              # URI formatındaki diğer protokoller (vless, hysteria, hysteria2, tuic, socks, http, wireguard...)
+              body = rest.split('#', 1)[0].split('?', 1)[0].split('/', 1)[0]
+              hostport = body.rsplit('@', 1)[1] if '@' in body else body
+              return _split_hostport(hostport)
+
+          out = []
+          with open('target/all-configs/all.txt') as f:
+              for line in f:
+                  line = line.strip()
+                  if '://' not in line:
+                      continue
+                  host = extract_host(line)
+                  if host and allowed(host):
+                      out.append(line)
+
+          with open('target/all-configs/filtered.txt', 'w') as f:
+              f.write('\n'.join(out))
+
+          counts = Counter(line.split('://', 1)[0].lower() for line in out)
+          print(f"Filtrelenmiş config sayısı: {len(out)}")
+          print("Protokol dağılımı:")
+          for proto, n in counts.most_common():
+              print(f"  {proto}: {n}")
+          EOF
+
+      # 5. Base64 subscription oluştur
       - name: Create base64 subscription
         run: |
-          base64 -w 0 target/v2ray-configs/all.txt > target/v2ray-configs/sub.txt
+          base64 -w 0 target/all-configs/filtered.txt > target/all-configs/sub.txt
 
-      # 5. Commit & push
+      # 6. Commit & push
       - name: Commit and push
         run: |
           cd target
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add v2ray-configs/all.txt v2ray-configs/sub.txt
-          git diff --staged --quiet || git commit -m "Update V2Ray subscription ($(date -u +'%Y-%m-%d %H:%M UTC'))"
+          git add all-configs/
+          git diff --staged --quiet || git commit -m "Update subscription ($(date -u +'%Y-%m-%d %H:%M UTC'))"
           git push
