@@ -25,7 +25,7 @@ jobs:
           token: ${{ secrets.PAT_TOKEN }}
           path: source
 
-      # 3. Seçili dosyalardan TÜM protokolleri çıkar
+      # 3. Seçili dosyalardan TÜM protokolleri çıkar (sonra sadece VLESS kalacak)
       - name: Extract all configs
         run: |
           mkdir -p target/all-configs
@@ -43,14 +43,13 @@ jobs:
           done
 
           sort -u target/all-configs/all.txt -o target/all-configs/all.txt
-          echo "Toplam config sayısı: $(wc -l < target/all-configs/all.txt)"
+          echo "Toplam ham config: $(wc -l < target/all-configs/all.txt)"
 
-          # Kaynakta hangi protokoller var, ön dağılım
-          echo "=== Kaynak protokol dağılımı (ham) ==="
+          echo "=== Ham protokol dağılımı ==="
           awk -F'://' '{print tolower($1)}' target/all-configs/all.txt | sort | uniq -c | sort -rn
 
-      # 4. Protokol + VLESS + IP aralığı filtresi
-      - name: Filter configs (protocol + vless + IP)
+      # 4. Sadece VLESS-XTLS / VLESS-REALITY / VLESS-xhttp(xhttps) + IP filtresi
+      - name: Filter to VLESS xtls/reality/xhttp only
         run: |
           python3 << 'EOF'
           import base64, json, ipaddress
@@ -69,23 +68,6 @@ jobs:
 
           include_cidrs = []
           include_nets = [ipaddress.ip_network(c) for c in include_cidrs] if include_cidrs else None
-
-          # Protokol tam eşleşme ile elenir
-          excluded_schemes = {
-              'ss', 'ssr',
-              'trojan', 'trojan-go',
-              'hysteria', 'hy', 'hysteria2', 'hy2',
-              'socks', 'socks4', 'socks5', 'socks5h',
-              'http', 'https',
-              'anytls',
-          }
-          # Prefix ile elenecek aileler (hysteria2-wechat, hy2-*, vb.)
-          excluded_prefixes = ('hysteria', 'hy2', 'anytls', 'trojan', 'socks')
-
-          def is_excluded_scheme(scheme):
-              if scheme in excluded_schemes:
-                  return True
-              return any(scheme.startswith(p) for p in excluded_prefixes)
 
           def allowed(ip_str):
               try:
@@ -108,33 +90,38 @@ jobs:
 
           def extract_host(line):
               scheme, _, rest = line.partition('://')
-              scheme = scheme.lower()
-              if not rest:
+              if scheme.lower() != 'vless':
                   return None
-              if scheme == 'vmess':
-                  try:
-                      cfg = json.loads(base64.b64decode(rest + '=' * (-len(rest) % 4)).decode('utf-8', errors='ignore'))
-                      return cfg.get('add')
-                  except Exception:
-                      return None
               body = rest.split('#', 1)[0].split('?', 1)[0].split('/', 1)[0]
               hostport = body.rsplit('@', 1)[1] if '@' in body else body
               return _split_hostport(hostport)
 
-          def vless_ok(line):
+          def vless_keep(line):
+              """
+              Sadece şu VLESS varyantları kalır:
+                - flow=xtls-rprx-*       (XTLS-RPRX Vision/Direct/Splice)
+                - security=reality       (REALITY)
+                - type=xhttp/xhttps      (XHTTP / XHTTP over TLS)
+              """
               if '?' not in line:
                   return False
               q = line.split('?', 1)[1].split('#', 1)[0]
               params = parse_qs(q)
-              has_sni = bool(params.get('sni', [''])[0].strip())
-              has_ws = params.get('type', [''])[0].lower() in ('ws', 'websocket')
+
               flow = params.get('flow', [''])[0].lower()
-              has_xtls = flow.startswith('xtls-rprx')
-              return has_sni or has_ws or has_xtls
+              security = params.get('security', [''])[0].lower()
+              ttype = params.get('type', [''])[0].lower()
+
+              if flow.startswith('xtls-rprx'):
+                  return True
+              if security == 'reality':
+                  return True
+              if ttype in ('xhttp', 'xhttps'):
+                  return True
+              return False
 
           out = []
           stats = Counter()
-          excluded_hits = Counter()
           with open('target/all-configs/all.txt') as f:
               for line in f:
                   line = line.strip()
@@ -142,15 +129,17 @@ jobs:
                       continue
                   scheme = line.split('://', 1)[0].lower()
 
-                  if is_excluded_scheme(scheme):
-                      stats['reddedildi:protokol'] += 1
-                      excluded_hits[scheme] += 1
+                  # Sadece VLESS
+                  if scheme != 'vless':
+                      stats[f'reddedildi:protokol_{scheme}'] += 1
                       continue
 
-                  if scheme == 'vless' and not vless_ok(line):
-                      stats['reddedildi:vless_sni_ws_xtls_yok'] += 1
+                  # VLESS içi varyant filtresi
+                  if not vless_keep(line):
+                      stats['reddedildi:vless_desteklenmeyen_varyant'] += 1
                       continue
 
+                  # IP filtresi
                   host = extract_host(line)
                   if not host:
                       stats['reddedildi:host_parse'] += 1
@@ -164,17 +153,30 @@ jobs:
           with open('target/all-configs/filtered.txt', 'w') as f:
               f.write('\n'.join(out))
 
-          counts = Counter(line.split('://', 1)[0].lower() for line in out)
-          print(f"Kabul edilen config sayısı: {len(out)}")
-          print("Kabul edilen protokol dağılımı:")
-          for proto, n in counts.most_common():
-              print(f"  {proto}: {n}")
+          # Varyant dağılımı
+          variants = Counter()
+          for line in out:
+              q = line.split('?', 1)[1].split('#', 1)[0] if '?' in line else ''
+              params = parse_qs(q)
+              flow = params.get('flow', [''])[0].lower()
+              security = params.get('security', [''])[0].lower()
+              ttype = params.get('type', [''])[0].lower()
+              if flow.startswith('xtls-rprx'):
+                  variants[f'xtls:{flow}'] += 1
+              elif security == 'reality':
+                  variants['reality'] += 1
+              elif ttype in ('xhttp', 'xhttps'):
+                  variants[f'type:{ttype}'] += 1
+              else:
+                  variants['diger'] += 1
+
+          print(f"Kabul edilen config: {len(out)}")
+          print("Varyant dağılımı:")
+          for v, n in variants.most_common():
+              print(f"  {v}: {n}")
           print("Red nedenleri:")
-          for reason, n in stats.most_common():
+          for reason, n in stats.most_common(20):
               print(f"  {reason}: {n}")
-          print("Protokol bazlı red (ilk 15):")
-          for proto, n in excluded_hits.most_common(15):
-              print(f"  {proto}: {n}")
           EOF
 
       # 5. Base64 subscription oluştur
